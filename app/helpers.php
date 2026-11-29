@@ -331,6 +331,27 @@ if (!function_exists('jalaliToGregorianDateSafe')) {
     }
 }
 
+if (!function_exists('jalaliMonthLengthDays')) {
+    /**
+     * Length of a Jalali month in days.
+     * Farvardin–Shahrivar (1–6): 31, Mehr–Bahman (7–11): 30, Esfand (12): 29/30.
+     */
+    function jalaliMonthLengthDays(int $year, int $month): int
+    {
+        $month = max(1, min(12, $month));
+        if ($month <= 6) {
+            return 31;
+        }
+        if ($month <= 11) {
+            return 30;
+        }
+
+        $range = jalaliMonthRangeGregorianSafe($year, 12);
+
+        return (int) $range['start']->copy()->startOfDay()->diffInDays($range['end']->copy()->startOfDay()) + 1;
+    }
+}
+
 if (!function_exists('jalaliMonthRangeGregorianSafe')) {
     function jalaliMonthRangeGregorianSafe(int $year, int $month): array
     {
@@ -339,8 +360,9 @@ if (!function_exists('jalaliMonthRangeGregorianSafe')) {
         $nextMonth = $month === 12 ? 1 : $month + 1;
         $nextStart = jalaliToGregorianDateSafe($nextYear, $nextMonth, 1);
 
-        $startDate = Carbon::parse($start);
-        $endDate = Carbon::parse($nextStart)->subDay()->endOfDay();
+        $startDate = Carbon::parse($start)->startOfDay();
+        // Keep date-only length stable (avoid endOfDay float day counts).
+        $endDate = Carbon::parse($nextStart)->subDay()->startOfDay()->endOfDay();
 
         return [
             'start' => $startDate,

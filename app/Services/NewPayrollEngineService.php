@@ -1070,8 +1070,10 @@ class NewPayrollEngineService
         $taxableWage = $basis['tax_base'];
 
         $daysInMonth = 30;
-        if ($period?->starts_at && $period?->ends_at) {
-            $daysInMonth = max(1, $period->starts_at->diffInDays($period->ends_at) + 1);
+        if ($period && isset($period->year, $period->month) && function_exists('jalaliMonthLengthDays')) {
+            $daysInMonth = max(1, jalaliMonthLengthDays((int) $period->year, (int) $period->month));
+        } elseif ($period?->starts_at && $period?->ends_at) {
+            $daysInMonth = max(1, (int) $period->starts_at->copy()->startOfDay()->diffInDays($period->ends_at->copy()->startOfDay()) + 1);
         }
 
         $ceiling = $this->legalParams->insuranceCeilingMonthly($legalSet, $daysInMonth);
@@ -1244,17 +1246,18 @@ class NewPayrollEngineService
     {
         $metaDays = data_get($attendance->meta, 'insurance_days');
         if ($metaDays !== null && $metaDays !== '') {
-            return min(30, max(0, (int) $metaDays));
+            // سقف ۳۱ برای ماه‌های ۳۱روزه شمسی (فروردین–شهریور)
+            return max(0, min(31, (int) $metaDays));
         }
 
         if (
             data_get($attendance->meta, 'calculation_rule') === 'smart_calendar_full_month'
             || data_get($attendance->meta, 'ignores_punches') === true
         ) {
-            return min(30, max(0, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
+            return max(0, min(31, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
         }
 
-        return min(30, (int) $attendance->present_days + (int) floor((float) $attendance->leave_hours / 8));
+        return max(0, min(31, (int) $attendance->present_days + (int) floor((float) $attendance->leave_hours / 8)));
     }
 
     /**

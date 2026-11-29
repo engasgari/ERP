@@ -108,7 +108,11 @@ class SmartPayrollService
 
                 if ($existing && $existing->payments()->exists()) {
                     // مبلغ پرداخت‌شده دست نمی‌خورد؛ فقط روز بیمه/کارکرد تقویمی همگام می‌شود.
-                    $insuranceDays = (int) data_get($attendance->meta, 'insurance_days', min(30, (int) $attendance->calendar_days));
+                    $insuranceDays = (int) data_get(
+                        $attendance->meta,
+                        'insurance_days',
+                        max(0, min(31, (int) $attendance->calendar_days))
+                    );
                     InsuranceRecord::query()
                         ->where('payroll_calculation_id', $existing->id)
                         ->update(['insurance_days' => $insuranceDays]);
@@ -178,14 +182,17 @@ class SmartPayrollService
         $calendar = $this->calendarForYear((int) $period->year);
         $workDates = $this->workingDatesForPeriod($period, $calendar);
         $workingDays = count($workDates);
-        $calendarDays = (int) Carbon::parse($period->starts_at)->diffInDays(Carbon::parse($period->ends_at)) + 1;
+        $calendarDays = function_exists('jalaliMonthLengthDays')
+            ? jalaliMonthLengthDays((int) $period->year, (int) $period->month)
+            : ((int) Carbon::parse($period->starts_at)->startOfDay()->diffInDays(Carbon::parse($period->ends_at)->startOfDay()) + 1);
         $shift = $this->resolveShiftFor($employee, (int) $period->year);
         $hoursPerDay = $this->dailyHoursFromShift($shift);
         $breakMinutes = (int) ($shift?->break_minutes ?? 60);
         $requiredHours = round($workingDays * $hoursPerDay, 2);
         $requiredMinutes = (int) round($requiredHours * 60);
         $dayMinutes = (int) round($hoursPerDay * 60);
-        $insuranceDays = min(30, max(0, $calendarDays));
+        // روز بیمه = طول ماه شمسی (۱–۶: ۳۱ روز، ۷–۱۱: ۳۰ روز، اسفند ۲۹/۳۰) — بدون سقف ۳۰
+        $insuranceDays = max(0, min(31, $calendarDays));
 
         $daily = [];
         foreach ($workDates as $date) {
@@ -267,7 +274,7 @@ class SmartPayrollService
                 'calendar_days' => $calendarDays,
                 'working_days' => $workingDays,
                 'work_days' => $workingDays,
-                // بیمه ماهانه بر اساس روزهای تقویم ماه (سقف ۳۰)، نه تردد ناقص
+                // بیمه ماهانه بر اساس طول ماه شمسی (۳۱/۳۰)، نه تردد ناقص
                 'present_days' => $insuranceDays,
                 'absence_days' => 0,
                 'required_hours' => $requiredHours,
@@ -408,7 +415,7 @@ class SmartPayrollService
         $attendance = $calculation->attendance;
         $insuranceDays = data_get($attendance?->meta, 'insurance_days');
         if ($insuranceDays === null && $attendance) {
-            $insuranceDays = min(30, max(0, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
+            $insuranceDays = max(0, min(31, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
         }
 
         InsuranceRecord::query()->where('payroll_calculation_id', $calculation->id)->update(array_filter([

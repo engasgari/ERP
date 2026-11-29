@@ -6,7 +6,7 @@ Register monthly payroll for active employees using:
 
 1. Full **work calendar** days × **shift daily hours** — ignores device punches / work-log gaps
 2. No overtime, deficit, delay, or early-leave in this path
-3. Insurance days = Jalali month calendar days capped at **30** (not incomplete punches)
+3. Insurance days = Jalali month length (**31** for months 1–6, **30** for 7–11, Esfand 29/30) — not incomplete punches
 4. A user-specified **target net payable** per employee (optional)
 
 Insurance employee share stays based on insurable earnings from the employment order; the gap to target net is posted as `other_non_insurable_benefits` (non-insurable, taxable).

@@ -53,13 +53,19 @@ class RunSmartPayrollMonth extends Command
             $agreed[(int) $id] = (float) normalizeMoneyValue($amount);
         }
 
-        $employees = $smartPayroll->listActiveEmployees();
+        // با --employee حتی پرسنل خاتمه‌یافته (مثل لیلا جانی) قابل محاسبه هستند.
         if ($employeeIds->isNotEmpty()) {
-            $employees = $employees->whereIn('id', $employeeIds->all())->values();
+            $employees = Employee::query()
+                ->with(['party', 'employmentOrders' => fn ($q) => $q->where('status', 'approved')->orderByDesc('id')])
+                ->whereIn('id', $employeeIds->all())
+                ->orderBy('id')
+                ->get();
+        } else {
+            $employees = $smartPayroll->listActiveEmployees();
         }
 
         if ($employees->isEmpty()) {
-            $this->warn('پرسنل فعالی برای محاسبه پیدا نشد.');
+            $this->warn('پرسنلی برای محاسبه پیدا نشد.');
 
             return self::SUCCESS;
         }
