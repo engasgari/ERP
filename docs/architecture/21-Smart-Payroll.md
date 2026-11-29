@@ -7,8 +7,9 @@ Register monthly payroll for active employees using:
 1. Full **work calendar** days × **shift daily hours** — ignores device punches / work-log gaps
 2. No overtime, deficit, delay, or early-leave in this path
 3. Insurance days = Jalali month length (**31** for months 1–6, **30** for 7–11, Esfand 29/30) — not incomplete punches
-4. Decree `daily_wage` may be corrected independently; **base_salary / marital / children stay as stored on the decree**
-5. Optional `--net` target net payable (topup); default path uses decree amounts only
+4. Insurance list wage = `(daily_wage × 30 + insurable allowances) / 30 × insurance_days` (so Mehr ≠ Shahrivar)
+5. Decree `daily_wage` may be corrected independently; **base_salary / marital / children stay as stored on the decree**
+6. Optional `--net` target net payable (topup); default path uses decree amounts only
 
 Insurance employee share stays based on insurable earnings from the employment order; optional gap to target net is posted as `other_non_insurable_benefits` (non-insurable, taxable).
 
