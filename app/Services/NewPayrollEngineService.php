@@ -993,7 +993,7 @@ class NewPayrollEngineService
                 'employee_id' => $employee->id,
                 'payroll_period_id' => $period->id,
                 'insurance_days' => $insuranceEnabled
-                    ? min(30, (int) $attendance->present_days + (int) floor((float) $attendance->leave_hours / 8))
+                    ? $this->resolveInsuranceDays($attendance)
                     : 0,
                 'insurance_wage' => $insuranceEnabled ? $finalized['insurance_base'] : 0,
                 'employee_share' => $finalized['insurance_employee'],
@@ -1222,6 +1222,14 @@ class NewPayrollEngineService
 
     private function attendanceDeductionHours(MonthlyAttendance $attendance): float
     {
+        if (
+            data_get($attendance->meta, 'calculation_rule') === 'smart_calendar_full_month'
+            || data_get($attendance->meta, 'ignores_punches') === true
+            || data_get($attendance->meta, 'no_deficit') === true
+        ) {
+            return 0.0;
+        }
+
         $plannedHours = max(0, (float) ($attendance->required_hours ?? 0));
         $latenessHours = max(
             0,
@@ -1230,6 +1238,23 @@ class NewPayrollEngineService
         $absenceHours = max(0, (float) ($attendance->absence_hours ?? 0));
 
         return round(min($plannedHours > 0 ? $plannedHours : max($latenessHours, $absenceHours), max($latenessHours, $absenceHours)), 2);
+    }
+
+    private function resolveInsuranceDays(MonthlyAttendance $attendance): int
+    {
+        $metaDays = data_get($attendance->meta, 'insurance_days');
+        if ($metaDays !== null && $metaDays !== '') {
+            return min(30, max(0, (int) $metaDays));
+        }
+
+        if (
+            data_get($attendance->meta, 'calculation_rule') === 'smart_calendar_full_month'
+            || data_get($attendance->meta, 'ignores_punches') === true
+        ) {
+            return min(30, max(0, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
+        }
+
+        return min(30, (int) $attendance->present_days + (int) floor((float) $attendance->leave_hours / 8));
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Models\PayrollItem;
 use App\Models\PayrollPeriod;
 use App\Models\TaxRecord;
 use App\Models\WorkCalendar;
+use App\Models\WorkShift;
 use App\Repositories\EmployeeRepository;
 use App\Support\WorkCalendarDefaults;
 use Carbon\Carbon;
@@ -21,6 +22,7 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * Smart payroll: calendar-based full attendance (ignores punches) + agreed net payable.
+ * Hours come from work calendar days × shift daily hours. No overtime / deficit / delay.
  */
 class SmartPayrollService
 {
@@ -28,7 +30,7 @@ class SmartPayrollService
 
     public const TOPUP_TITLE = 'سایر مزایای غیرمشمول بیمه (محاسبه هوشمند)';
 
-    public const HOURS_PER_DAY = 8.0;
+    public const DEFAULT_HOURS_PER_DAY = 8.0;
 
     public function __construct(
         private readonly EmployeeRepository $employees,
@@ -120,9 +122,12 @@ class SmartPayrollService
                     continue;
                 }
 
+                // اگر خالص هدف کمتر/مساوی نباشد و فقط تقویم خواسته شده، همان خالص محاسبه‌شده حفظ می‌شود.
+                $effectiveTarget = $targetNet > 0 ? $targetNet : round((float) $calculation->net_payable, 2);
+
                 $adjusted = $this->applyAgreedNetPayable($calculation->fresh([
                     'lines', 'employee.party', 'period', 'personnelDecree', 'payslip', 'attendance', 'accountingEntry', 'payments',
-                ]), $targetNet);
+                ]), $effectiveTarget);
 
                 $this->payrollEngine->repostAccountingForCalculation($adjusted);
                 $this->refreshAccountingEntryAmounts($adjusted->fresh());
@@ -157,18 +162,23 @@ class SmartPayrollService
         $workDates = $this->workingDatesForPeriod($period, $calendar);
         $workingDays = count($workDates);
         $calendarDays = (int) Carbon::parse($period->starts_at)->diffInDays(Carbon::parse($period->ends_at)) + 1;
-        $requiredHours = round($workingDays * self::HOURS_PER_DAY, 2);
+        $shift = $this->resolveShiftFor($employee, (int) $period->year);
+        $hoursPerDay = $this->dailyHoursFromShift($shift);
+        $breakMinutes = (int) ($shift?->break_minutes ?? 60);
+        $requiredHours = round($workingDays * $hoursPerDay, 2);
         $requiredMinutes = (int) round($requiredHours * 60);
+        $dayMinutes = (int) round($hoursPerDay * 60);
+        $insuranceDays = min(30, max(0, $calendarDays));
 
         $daily = [];
         foreach ($workDates as $date) {
             $daily[] = [
                 'work_date' => $date,
                 'is_working_day' => true,
-                'worked_hours' => self::HOURS_PER_DAY,
-                'planned_minutes' => (int) (self::HOURS_PER_DAY * 60),
-                'worked_minutes' => (int) (self::HOURS_PER_DAY * 60),
-                'break_minutes' => 0,
+                'worked_hours' => $hoursPerDay,
+                'planned_minutes' => $dayMinutes,
+                'worked_minutes' => $dayMinutes,
+                'break_minutes' => $breakMinutes,
                 'delay_minutes' => 0,
                 'early_leave_minutes' => 0,
                 'leave_hours' => 0,
@@ -177,13 +187,27 @@ class SmartPayrollService
                 'overtime_hours' => 0,
                 'holiday_hours' => 0,
                 'friday_hours' => 0,
-                'net_payable_hours' => self::HOURS_PER_DAY,
-                'payable_hours' => self::HOURS_PER_DAY,
+                'net_payable_hours' => $hoursPerDay,
+                'payable_hours' => $hoursPerDay,
                 'absence_day_fraction' => 0,
                 'day_kind' => 'working',
                 'source' => 'smart_calendar',
+                'shift_id' => $shift?->id,
+                'shift_hours' => $hoursPerDay,
             ];
         }
+
+        $metaBase = [
+            'calculation_rule' => 'smart_calendar_full_month',
+            'ignores_punches' => true,
+            'no_overtime' => true,
+            'no_deficit' => true,
+            'decree_id' => $order?->id,
+            'shift_id' => $shift?->id,
+            'hours_per_day' => $hoursPerDay,
+            'insurance_days' => $insuranceDays,
+            'daily' => $daily,
+        ];
 
         $summary = AttendanceSummary::updateOrCreate(
             ['employee_id' => $employee->id, 'year' => $period->year, 'month' => $period->month],
@@ -199,7 +223,7 @@ class SmartPayrollService
                 'worked_hours' => $requiredHours,
                 'planned_minutes' => $requiredMinutes,
                 'worked_minutes' => $requiredMinutes,
-                'break_minutes' => 0,
+                'break_minutes' => $breakMinutes * $workingDays,
                 'overtime_minutes' => 0,
                 'overtime_hours' => 0,
                 'holiday_minutes' => 0,
@@ -216,12 +240,7 @@ class SmartPayrollService
                 'net_payable_hours' => $requiredHours,
                 'status' => 'calculated',
                 'failure_reason' => null,
-                'meta' => [
-                    'calculation_rule' => 'smart_calendar_full_month',
-                    'ignores_punches' => true,
-                    'decree_id' => $order?->id,
-                    'daily' => $daily,
-                ],
+                'meta' => $metaBase,
             ]
         );
 
@@ -231,12 +250,13 @@ class SmartPayrollService
                 'calendar_days' => $calendarDays,
                 'working_days' => $workingDays,
                 'work_days' => $workingDays,
-                'present_days' => $workingDays,
+                // بیمه ماهانه بر اساس روزهای تقویم ماه (سقف ۳۰)، نه تردد ناقص
+                'present_days' => $insuranceDays,
                 'absence_days' => 0,
                 'required_hours' => $requiredHours,
                 'normal_hours' => $requiredHours,
                 'worked_hours' => $requiredHours,
-                'break_minutes' => 0,
+                'break_minutes' => $breakMinutes * $workingDays,
                 'delay_minutes' => 0,
                 'delay_hours' => 0,
                 'early_leave_minutes' => 0,
@@ -251,13 +271,10 @@ class SmartPayrollService
                 'payable_hours' => $requiredHours,
                 'net_payable_hours' => $requiredHours,
                 'status' => 'processed',
-                'meta' => [
+                'meta' => $metaBase + [
                     'attendance_summary_id' => $summary->id,
-                    'calculation_rule' => 'smart_calendar_full_month',
-                    'ignores_punches' => true,
-                    'decree_id' => $order?->id,
+                    'calendar_working_days' => $workingDays,
                     'friday_hours' => 0,
-                    'daily' => $daily,
                 ],
             ]
         );
@@ -371,10 +388,17 @@ class SmartPayrollService
             'calculated_at' => now(),
         ]);
 
-        InsuranceRecord::query()->where('payroll_calculation_id', $calculation->id)->update([
+        $attendance = $calculation->attendance;
+        $insuranceDays = data_get($attendance?->meta, 'insurance_days');
+        if ($insuranceDays === null && $attendance) {
+            $insuranceDays = min(30, max(0, (int) ($attendance->calendar_days ?: $attendance->present_days ?: 0)));
+        }
+
+        InsuranceRecord::query()->where('payroll_calculation_id', $calculation->id)->update(array_filter([
             'employee_share' => $insPreserve,
             'employer_share' => $insEmployerPreserve,
-        ]);
+            'insurance_days' => $insuranceDays !== null ? (int) $insuranceDays : null,
+        ], fn ($v) => $v !== null));
 
         $taxRecord = TaxRecord::query()->where('payroll_calculation_id', $calculation->id)->first();
         if ($taxRecord) {
@@ -449,6 +473,54 @@ class SmartPayrollService
             ->where('is_default', true)
             ->first()
             ?? WorkCalendar::query()->where('jalali_year', $jalaliYear)->where('is_active', true)->first();
+    }
+
+    public function dailyHoursFromShift(?WorkShift $shift): float
+    {
+        if ($shift && (float) $shift->daily_work_hours > 0) {
+            return round((float) $shift->daily_work_hours, 2);
+        }
+
+        if ($shift?->start_time && $shift?->end_time) {
+            $start = Carbon::parse((string) $shift->start_time);
+            $end = Carbon::parse((string) $shift->end_time);
+            if ($end->lte($start)) {
+                $end->addDay();
+            }
+            $minutes = max(0, $start->diffInMinutes($end) - (int) ($shift->break_minutes ?? 0));
+
+            return round($minutes / 60, 2);
+        }
+
+        return self::DEFAULT_HOURS_PER_DAY;
+    }
+
+    public function resolveShiftFor(Employee $employee, int $jalaliYear): ?WorkShift
+    {
+        $employee->loadMissing(['workGroupAssignments.workGroup.shift', 'workGroups.shift']);
+
+        $assigned = $employee->workGroupAssignments
+            ->sortByDesc('id')
+            ->first(fn ($assignment) => $assignment->workGroup?->shift);
+
+        if ($assigned?->workGroup?->shift) {
+            return $assigned->workGroup->shift;
+        }
+
+        $groupShift = $employee->workGroups->first(fn ($group) => $group->shift)?->shift;
+        if ($groupShift) {
+            return $groupShift;
+        }
+
+        return WorkShift::query()
+            ->where('is_active', true)
+            ->where(function ($query) use ($jalaliYear): void {
+                $query->where('name', 'like', '%' . $jalaliYear . '%')
+                    ->orWhere('name', 'like', '%اداری%');
+            })
+            ->orderByDesc('id')
+            ->first()
+            ?? WorkShift::query()->where('is_active', true)->orderBy('id')->first();
     }
 
     /**
