@@ -1067,20 +1067,13 @@ class NewPayrollEngineService
     ): array {
         $basis = $this->lineBasis->summarize($lines);
         $gross = $basis['gross'];
-        $insurableWage = $basis['insurance_base'];
         $taxableWage = $basis['tax_base'];
 
-        $daysInMonth = 30;
-        if ($period && isset($period->year, $period->month) && function_exists('jalaliMonthLengthDays')) {
-            $daysInMonth = max(1, jalaliMonthLengthDays((int) $period->year, (int) $period->month));
-        } elseif ($period?->starts_at && $period?->ends_at) {
-            $daysInMonth = max(1, (int) $period->starts_at->copy()->startOfDay()->diffInDays($period->ends_at->copy()->startOfDay()) + 1);
-        }
-
-        $ceiling = $this->legalParams->insuranceCeilingMonthly($legalSet, $daysInMonth);
-        if ($ceiling !== null && $insurableWage > $ceiling) {
-            $insurableWage = $ceiling;
-        }
+        // مزد مشمول لیست بیمه: مبنای ۳۰روزه (روزانه×۳۰ + مزایای مشمول) × روزبیمه/۳۰
+        $insuranceDays = $insuranceEnabled ? $this->resolveInsuranceDays($attendance) : 0;
+        $insurableWage = $insuranceEnabled
+            ? $this->resolveListInsuranceWage($basis['insurance_base'], $lines, $order, $insuranceDays, $legalSet)
+            : 0.0;
 
         $employeeRate = $legalSet
             ? (float) $legalSet->parameter('employee_insurance_rate', $this->itemRate('employee_insurance'))
@@ -1094,14 +1087,15 @@ class NewPayrollEngineService
                 : $this->itemRate('unemployment_insurance'))
             : 0.0;
 
+        // گرد کردن ریالی مثل لیست تامین اجتماعی
         $insuranceEmployee = $insuranceEnabled
-            ? round($insurableWage * ($employeeRate / 100), 2)
+            ? round($insurableWage * ($employeeRate / 100), 0)
             : 0.0;
         $employerShare = $insuranceEnabled
-            ? round($insurableWage * ($employerInsuranceRate / 100), 2)
+            ? round($insurableWage * ($employerInsuranceRate / 100), 0)
             : 0.0;
         $unemploymentShare = $insuranceEnabled && $unemploymentRate > 0
-            ? round($insurableWage * ($unemploymentRate / 100), 2)
+            ? round($insurableWage * ($unemploymentRate / 100), 0)
             : 0.0;
         $insuranceEmployer = round($employerShare + $unemploymentShare, 2);
 
@@ -1259,6 +1253,48 @@ class NewPayrollEngineService
         }
 
         return max(0, min(31, (int) $attendance->present_days + (int) floor((float) $attendance->leave_hours / 8)));
+    }
+
+    /**
+     * SSO list wage: 30-day monthly insurable basis × insurance_days / 30.
+     * When decree has daily_wage, base portion is daily×30 (not the possibly ×31 decree base_salary).
+     *
+     * @param  Collection<int, array<string, mixed>>  $lines
+     */
+    private function resolveListInsuranceWage(
+        float $insurableFromLines,
+        Collection $lines,
+        ?EmploymentOrder $order,
+        int $insuranceDays,
+        ?\App\Models\PayrollLegalParameterSet $legalSet,
+    ): float {
+        $monthlyBasis = max(0, $insurableFromLines);
+
+        if ($order && (float) $order->daily_wage > 0) {
+            $correctedBase = round((float) $order->daily_wage * 30, 2);
+            $baseFromLines = round((float) $lines->where('code', 'base_salary')->sum('amount'), 2);
+            if ($baseFromLines > 0) {
+                $monthlyBasis = round($monthlyBasis - $baseFromLines + $correctedBase, 2);
+            } elseif ((float) $order->base_salary > 0) {
+                $monthlyBasis = round($monthlyBasis - (float) $order->base_salary + $correctedBase, 2);
+            } else {
+                $monthlyBasis = round($monthlyBasis + $correctedBase, 2);
+            }
+        }
+
+        $monthlyBasis = max(0, $monthlyBasis);
+
+        $ceiling = $this->legalParams->insuranceCeilingMonthly($legalSet, 30);
+        if ($ceiling !== null && $monthlyBasis > $ceiling) {
+            $monthlyBasis = $ceiling;
+        }
+
+        if ($insuranceDays <= 0) {
+            return 0.0;
+        }
+
+        // لیست بیمه: مزد روزانه مشمول × تعداد روز بیمه
+        return round($monthlyBasis / 30 * $insuranceDays, 0);
     }
 
     /**
