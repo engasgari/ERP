@@ -4,13 +4,12 @@ namespace App\Console\Commands;
 
 use App\Models\Employee;
 use App\Models\EmploymentOrder;
-use App\Models\EmploymentOrderLine;
 use App\Services\SmartPayrollService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Set decree daily_wage / base_salary (= daily × 30) and recalculate smart calendar payroll.
+ * Set only employment_orders.daily_wage; keep base/marital/children/allowances unchanged.
  */
 class FixDecreeDailyWages extends Command
 {
@@ -20,7 +19,7 @@ class FixDecreeDailyWages extends Command
         {--to=8 : تا ماه}
         {--dry-run : فقط گزارش}';
 
-    protected $description = 'اصلاح دستمزد روزانه حکم (پایه = روزانه × ۳۰) و بازمحاسبه حقوق تقویمی';
+    protected $description = 'فقط اصلاح دستمزد روزانه حکم؛ پایه و تاهل و اولاد دست‌نخورده می‌مانند';
 
     /** @var array<int, float> employee_id => daily wage IRR */
     private const DAILY_WAGES = [
@@ -45,9 +44,6 @@ class FixDecreeDailyWages extends Command
         $rows = [];
         DB::transaction(function () use ($dryRun, &$rows): void {
             foreach (self::DAILY_WAGES as $employeeId => $daily) {
-                $monthly = round($daily * 30, 2);
-                $hourly = round($monthly / 220, 2);
-
                 $orders = EmploymentOrder::query()
                     ->where('employee_id', $employeeId)
                     ->where('status', 'approved')
@@ -59,11 +55,6 @@ class FixDecreeDailyWages extends Command
                 $name = $employee?->full_name ?? '#'.$employeeId;
 
                 foreach ($orders as $order) {
-                    $childrenCount = (int) ($order->children_count ?? 0);
-                    if ($childrenCount <= 0 && (float) $order->child_allowance > 0) {
-                        $childrenCount = $this->inferChildrenCount((float) $order->child_allowance);
-                    }
-
                     $rows[] = [
                         $employeeId,
                         $name,
@@ -71,40 +62,22 @@ class FixDecreeDailyWages extends Command
                         formatMoney((float) $order->daily_wage),
                         formatMoney($daily),
                         formatMoney((float) $order->base_salary),
-                        formatMoney($monthly),
                         $order->marital_status ?: '-',
-                        $childrenCount,
+                        (int) ($order->children_count ?? 0),
+                        formatMoney((float) ($order->child_allowance ?? 0)),
                     ];
 
                     if ($dryRun) {
                         continue;
                     }
 
-                    $order->update([
-                        'daily_wage' => $daily,
-                        'base_salary' => $monthly,
-                        'hourly_rate' => $hourly,
-                        'children_count' => $childrenCount,
-                        // topupهای محاسبه هوشمند نباید داخل حکم بمانند
-                        'other_non_insurable_benefits' => 0,
-                    ]);
-
-                    $this->syncLineAmount($order->id, 'base_salary', $monthly);
-                    $this->syncLineAmount($order->id, 'other_non_insurable_benefits', 0, deleteIfZero: true);
-                }
-
-                if (! $dryRun && $employee) {
-                    // ستون salary در برخی دیتابیس‌ها ظرفیت کم دارد؛ فقط base/hourly به‌روز می‌شود.
-                    $employee->update([
-                        'base_salary' => $monthly,
-                        'hourly_rate' => $hourly,
-                    ]);
+                    $order->update(['daily_wage' => $daily]);
                 }
             }
         });
 
         $this->table(
-            ['emp', 'name', 'order', 'old_daily', 'new_daily', 'old_base', 'new_base', 'marital', 'children'],
+            ['emp', 'name', 'order', 'old_daily', 'new_daily', 'base_unchanged', 'marital', 'children', 'child_allowance'],
             $rows
         );
 
@@ -130,40 +103,8 @@ class FixDecreeDailyWages extends Command
             }
         }
 
-        $this->info('حکم‌ها و محاسبات حقوق اصلاح شد.');
+        $this->info('فقط daily_wage اصلاح و حقوق بازمحاسبه شد.');
 
         return self::SUCCESS;
-    }
-
-    private function syncLineAmount(int $orderId, string $code, float $amount, bool $deleteIfZero = false): void
-    {
-        $line = EmploymentOrderLine::query()
-            ->where('employment_order_id', $orderId)
-            ->where('code', $code)
-            ->first();
-
-        if (! $line) {
-            return;
-        }
-
-        if ($deleteIfZero && $amount <= 0) {
-            $line->delete();
-
-            return;
-        }
-
-        $line->update(['amount' => $amount]);
-    }
-
-    private function inferChildrenCount(float $childAllowance): int
-    {
-        foreach ([16_625_550.0, 10_390_968.0] as $unit) {
-            $count = (int) round($childAllowance / $unit);
-            if ($count > 0 && abs(($count * $unit) - $childAllowance) < 1) {
-                return $count;
-            }
-        }
-
-        return 0;
     }
 }
