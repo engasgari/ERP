@@ -107,6 +107,12 @@ class SmartPayrollService
                     ->first();
 
                 if ($existing && $existing->payments()->exists()) {
+                    // مبلغ پرداخت‌شده دست نمی‌خورد؛ فقط روز بیمه/کارکرد تقویمی همگام می‌شود.
+                    $insuranceDays = (int) data_get($attendance->meta, 'insurance_days', min(30, (int) $attendance->calendar_days));
+                    InsuranceRecord::query()
+                        ->where('payroll_calculation_id', $existing->id)
+                        ->update(['insurance_days' => $insuranceDays]);
+
                     $results->push([
                         'employee_id' => $employeeId,
                         'calculation_id' => $existing->id,
@@ -114,7 +120,7 @@ class SmartPayrollService
                         'insurance_employee' => round((float) $existing->insurance_employee, 2),
                         'topup' => 0.0,
                         'status' => 'skipped_paid',
-                        'failure_reason' => 'پرداخت ثبت شده — محاسبه هوشمند برای این نفر رد شد.',
+                        'failure_reason' => 'پرداخت ثبت شده — فقط روز بیمه/کارکرد تقویمی همگام شد.',
                     ]);
                     continue;
                 }
