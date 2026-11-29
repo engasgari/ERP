@@ -15,6 +15,7 @@ use App\Models\WorkCalendar;
 use App\Models\WorkShift;
 use App\Repositories\EmployeeRepository;
 use App\Support\WorkCalendarDefaults;
+use App\Services\InsuranceLiabilityService;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +38,7 @@ class SmartPayrollService
         private readonly PayrollCalculationService $periods,
         private readonly NewPayrollEngineService $payrollEngine,
         private readonly PayslipSnapshotService $payslipSnapshot,
+        private readonly InsuranceLiabilityService $insuranceLiabilities,
     ) {
     }
 
@@ -151,6 +153,9 @@ class SmartPayrollService
                 ]);
             }
         });
+
+        // بدهی دوره بیمه باید همیشه از جمع لیست بیمه همین دوره بیاید
+        $this->insuranceLiabilities->syncFromPayrollPeriod($period->fresh());
 
         return $results;
     }
@@ -279,6 +284,8 @@ class SmartPayrollService
                 ]);
             }
         });
+
+        $this->insuranceLiabilities->syncFromPayrollPeriod($period->fresh());
 
         return $results;
     }

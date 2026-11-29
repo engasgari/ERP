@@ -1256,8 +1256,12 @@ class NewPayrollEngineService
     }
 
     /**
-     * SSO list wage: 30-day monthly insurable basis × insurance_days / 30.
-     * When decree has daily_wage, base portion is daily×30 (not the possibly ×31 decree base_salary).
+     * SSO list wage (Iran):
+     *   (daily_wage × insurance_days) + fixed monthly insurable allowances
+     *
+     * Only the daily/base wage scales with insurance days.
+     * Housing / food / marriage / … stay full-month and are NOT × days/30.
+     * Wrong older approach (monthly30 × days/30) also scaled allowances and broke Tir vs Mehr.
      *
      * @param  Collection<int, array<string, mixed>>  $lines
      */
@@ -1268,33 +1272,30 @@ class NewPayrollEngineService
         int $insuranceDays,
         ?\App\Models\PayrollLegalParameterSet $legalSet,
     ): float {
-        $monthlyBasis = max(0, $insurableFromLines);
-
-        if ($order && (float) $order->daily_wage > 0) {
-            $correctedBase = round((float) $order->daily_wage * 30, 2);
-            $baseFromLines = round((float) $lines->where('code', 'base_salary')->sum('amount'), 2);
-            if ($baseFromLines > 0) {
-                $monthlyBasis = round($monthlyBasis - $baseFromLines + $correctedBase, 2);
-            } elseif ((float) $order->base_salary > 0) {
-                $monthlyBasis = round($monthlyBasis - (float) $order->base_salary + $correctedBase, 2);
-            } else {
-                $monthlyBasis = round($monthlyBasis + $correctedBase, 2);
-            }
-        }
-
-        $monthlyBasis = max(0, $monthlyBasis);
-
-        $ceiling = $this->legalParams->insuranceCeilingMonthly($legalSet, 30);
-        if ($ceiling !== null && $monthlyBasis > $ceiling) {
-            $monthlyBasis = $ceiling;
-        }
-
         if ($insuranceDays <= 0) {
             return 0.0;
         }
 
-        // لیست بیمه: مزد روزانه مشمول × تعداد روز بیمه
-        return round($monthlyBasis / 30 * $insuranceDays, 0);
+        $baseFromLines = round((float) $lines->where('code', 'base_salary')->sum('amount'), 2);
+        $fixedAllowances = max(0, round($insurableFromLines - $baseFromLines, 2));
+
+        if ($order && (float) $order->daily_wage > 0) {
+            $baseForDays = round((float) $order->daily_wage * $insuranceDays, 2);
+        } elseif ($baseFromLines > 0) {
+            // حکم بدون دستمزد روزانه: پایه ۳۰روزه را به نسبت روز بیمه مقیاس کن
+            $baseForDays = round($baseFromLines / 30 * $insuranceDays, 2);
+        } else {
+            $baseForDays = 0.0;
+        }
+
+        $listWage = max(0, round($baseForDays + $fixedAllowances, 0));
+
+        $ceiling = $this->legalParams->insuranceCeilingMonthly($legalSet, $insuranceDays);
+        if ($ceiling !== null && $listWage > $ceiling) {
+            $listWage = round($ceiling, 0);
+        }
+
+        return $listWage;
     }
 
     /**
