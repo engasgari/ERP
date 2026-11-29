@@ -298,12 +298,7 @@ class ManagementReportController extends Controller
 
     public function insuranceEmployeeSummary(Request $request): View
     {
-        return view('management-reports.generic', [
-            'title' => 'گزارش بیمه (پرسنلی)',
-            'headers' => ['پرسنل', 'دوره', 'روز بیمه', 'مزد مشمول', 'سهم کارمند', 'سهم کارفرما', 'بیمه بیکاری'],
-            'rows' => InsuranceRecord::with(['employee.party', 'period'])->latest()->paginate(100)->withQueryString(),
-            'mapper' => fn ($row) => [$row->employee->full_name, $row->period->persian_title, $row->insurance_days, formatMoney((float) $row->insurance_wage), formatMoney((float) $row->employee_share), formatMoney((float) $row->employer_share), formatMoney((float) $row->unemployment_share)],
-        ]);
+        return view('management-reports.insurance-employees', $this->insuranceEmployeeSummaryData($request));
     }
 
     public function taxSummary(Request $request): View
@@ -615,6 +610,105 @@ class ManagementReportController extends Controller
             ],
             'filters' => $request->only(['search', 'payroll_period_id', 'status']),
             'periods' => PayrollPeriod::query()->orderByDesc('year')->orderByDesc('month')->get(),
+        ];
+    }
+
+    private function insuranceEmployeeSummaryData(Request $request): array
+    {
+        $query = InsuranceRecord::query()
+            ->with(['employee.party', 'period'])
+            ->join('payroll_periods', 'insurance_records.payroll_period_id', '=', 'payroll_periods.id')
+            ->select('insurance_records.*')
+            ->orderByDesc('payroll_periods.year')
+            ->orderByDesc('payroll_periods.month')
+            ->orderBy('insurance_records.employee_id');
+
+        if ($request->filled('search')) {
+            $search = trim((string) $request->search);
+            $query->whereHas('employee', function ($employee) use ($search): void {
+                $employee->where('employee_code', 'like', "%{$search}%")
+                    ->orWhere('personnel_code', 'like', "%{$search}%")
+                    ->orWhere('insurance_number', 'like', "%{$search}%")
+                    ->orWhere('first_name', 'like', "%{$search}%")
+                    ->orWhere('last_name', 'like', "%{$search}%")
+                    ->orWhereHas('party', fn ($party) => $party->where('name', 'like', "%{$search}%"));
+            });
+        }
+
+        if ($request->filled('payroll_period_id')) {
+            $query->where('insurance_records.payroll_period_id', (int) $request->payroll_period_id);
+        }
+
+        if ($request->filled('year')) {
+            $query->where('payroll_periods.year', (int) $request->year);
+        }
+
+        $totalsBase = (clone $query)->toBase();
+        $totalsBase->orders = null;
+        $totalsBase->columns = null;
+        $totals = $totalsBase
+            ->selectRaw('
+                COALESCE(SUM(insurance_records.insurance_wage), 0) as insurance_wage,
+                COALESCE(SUM(insurance_records.employee_share), 0) as employee_share,
+                COALESCE(SUM(insurance_records.employer_share), 0) as employer_share,
+                COALESCE(SUM(insurance_records.unemployment_share), 0) as unemployment_share,
+                COUNT(*) as rows_count
+            ')
+            ->first();
+
+        $years = PayrollPeriod::query()
+            ->select('year')
+            ->distinct()
+            ->orderByDesc('year')
+            ->pluck('year');
+
+        return [
+            'title' => 'لیست بیمه پرسنل',
+            'headers' => [
+                'پرسنل',
+                'کد پرسنلی',
+                'شماره بیمه',
+                'دوره',
+                'روز بیمه',
+                'مزد مشمول',
+                'سهم کارمند',
+                'سهم کارفرما',
+                'بیمه بیکاری',
+                'جمع بیمه',
+            ],
+            'rows' => $query->paginate(100)->withQueryString(),
+            'mapper' => function ($row) {
+                $employeeShare = (float) $row->employee_share;
+                $employerShare = (float) $row->employer_share;
+                $unemploymentShare = (float) $row->unemployment_share;
+
+                return [
+                    $row->employee?->full_name ?? '-',
+                    $row->employee?->personnel_code
+                        ?: ($row->employee?->employee_code ?: '-'),
+                    $row->employee?->insurance_number ?: '-',
+                    $row->period?->persian_title ?? '-',
+                    (string) ((int) $row->insurance_days),
+                    formatMoney((float) $row->insurance_wage),
+                    formatMoney($employeeShare),
+                    formatMoney($employerShare),
+                    formatMoney($unemploymentShare),
+                    formatMoney($employeeShare + $employerShare + $unemploymentShare),
+                ];
+            },
+            'filters' => $request->only(['search', 'payroll_period_id', 'year']),
+            'periods' => PayrollPeriod::query()->orderByDesc('year')->orderByDesc('month')->get(),
+            'years' => $years,
+            'summary' => [
+                'rows_count' => (int) ($totals->rows_count ?? 0),
+                'insurance_wage' => (float) ($totals->insurance_wage ?? 0),
+                'employee_share' => (float) ($totals->employee_share ?? 0),
+                'employer_share' => (float) ($totals->employer_share ?? 0),
+                'unemployment_share' => (float) ($totals->unemployment_share ?? 0),
+                'total_insurance' => (float) ($totals->employee_share ?? 0)
+                    + (float) ($totals->employer_share ?? 0)
+                    + (float) ($totals->unemployment_share ?? 0),
+            ],
         ];
     }
 

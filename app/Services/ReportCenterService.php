@@ -67,8 +67,13 @@ class ReportCenterService
                         'route' => route('management-reports.payslip-archive'),
                     ],
                     [
-                        'title' => 'خلاصه بیمه',
-                        'description' => 'سهم بیمه کارمند، کارفرما و بیکاری',
+                        'title' => 'لیست بیمه پرسنل',
+                        'description' => 'ریز بیمه هر نفر: مزد مشمول، سهم کارمند، کارفرما و بیکاری',
+                        'route' => route('management-reports.insurance-employees'),
+                    ],
+                    [
+                        'title' => 'خلاصه بدهی بیمه',
+                        'description' => 'بدهی بیمه به تفکیک دوره، پرداخت‌شده و مانده',
                         'route' => route('management-reports.insurance-summary'),
                     ],
                     [

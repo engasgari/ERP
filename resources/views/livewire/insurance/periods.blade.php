@@ -39,6 +39,9 @@
             <a href="{{ route('insurance.payments.index') }}" class="rounded-md border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                 پرداخت بیمه
             </a>
+            <a href="{{ route('management-reports.insurance-employees') }}" class="rounded-md border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 hover:bg-emerald-100">
+                لیست بیمه پرسنل
+            </a>
         </div>
     </div>
 
