@@ -518,6 +518,7 @@ class NewAttendanceEngineService
 
         return $orders
             ->where('status', 'approved')
+            ->reject(fn (EmploymentOrder $order) => $order->order_type === 'termination')
             ->filter(function (EmploymentOrder $order) use ($period): bool {
                 return $order->effective_date
                     && $order->effective_date->lte($period->ends_at)

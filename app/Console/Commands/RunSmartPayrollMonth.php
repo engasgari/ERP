@@ -3,13 +3,12 @@
 namespace App\Console\Commands;
 
 use App\Models\Employee;
-use App\Services\NewPayrollEngineService;
-use App\Services\PayrollCalculationService;
 use App\Services\SmartPayrollService;
 use Illuminate\Console\Command;
 
 /**
- * Recalculate a Jalali month with calendar/shift hours (no punches) and optional agreed nets.
+ * Recalculate a Jalali month with calendar/shift hours (no punches).
+ * Optional --net applies agreed topup; without it, amounts come from decrees.
  */
 class RunSmartPayrollMonth extends Command
 {
@@ -17,32 +16,26 @@ class RunSmartPayrollMonth extends Command
         {year : سال شمسی}
         {month : ماه شمسی}
         {--employee=* : شناسه پرسنل (خالی = همه فعال)}
-        {--net=* : خالص هدف به شکل employeeId=amount (ریال)}
+        {--net=* : خالص هدف به شکل employeeId=amount (ریال) — اختیاری}
+        {--force : حتی در صورت پرداخت، مبلغ را از روی حکم بازمحاسبه کن}
         {--dry-run : فقط گزارش بدون ذخیره}';
 
-    protected $description = 'محاسبه هوشمند ماهانه: کارکرد تقویم+شیفت، بدون کسری/اضافه‌کار، با خالص هدف توافقی';
+    protected $description = 'محاسبه هوشمند ماهانه: کارکرد تقویم+شیفت، بدون کسری/اضافه‌کار (خالص از حکم مگر --net)';
 
-    /** Default agreed nets (IRR) previously confirmed for specific staff. */
-    private const DEFAULT_AGREED_NETS = [
-        549 => 250_000_000.0, // محمدحسین نظری — ۲۵ میلیون تومان
-        550 => 250_000_000.0, // مریم خلیفه — ۲۵ میلیون تومان
-    ];
-
-    public function handle(
-        SmartPayrollService $smartPayroll,
-        PayrollCalculationService $periods,
-        NewPayrollEngineService $engine,
-    ): int {
+    public function handle(SmartPayrollService $smartPayroll): int
+    {
         $year = (int) $this->argument('year');
         $month = (int) $this->argument('month');
         $dryRun = (bool) $this->option('dry-run');
+        $forcePaid = (bool) $this->option('force');
 
         $employeeIds = collect($this->option('employee'))
             ->filter()
             ->map(fn ($id) => (int) $id)
-            ->values();
+            ->values()
+            ->all();
 
-        $agreed = self::DEFAULT_AGREED_NETS;
+        $agreed = [];
         foreach ($this->option('net') as $pair) {
             if (! str_contains((string) $pair, '=')) {
                 $this->error("فرمت نامعتبر --net={$pair} (باید employeeId=amount باشد)");
@@ -53,79 +46,35 @@ class RunSmartPayrollMonth extends Command
             $agreed[(int) $id] = (float) normalizeMoneyValue($amount);
         }
 
-        // با --employee حتی پرسنل خاتمه‌یافته (مثل لیلا جانی) قابل محاسبه هستند.
-        if ($employeeIds->isNotEmpty()) {
-            $employees = Employee::query()
-                ->with(['party', 'employmentOrders' => fn ($q) => $q->where('status', 'approved')->orderByDesc('id')])
-                ->whereIn('id', $employeeIds->all())
-                ->orderBy('id')
-                ->get();
-        } else {
-            $employees = $smartPayroll->listActiveEmployees();
-        }
-
-        if ($employees->isEmpty()) {
-            $this->warn('پرسنلی برای محاسبه پیدا نشد.');
-
-            return self::SUCCESS;
-        }
-
-        $period = $periods->createOrGetPeriod($year, $month, null);
-        $targets = [];
-
-        foreach ($employees as $employee) {
-            /** @var Employee $employee */
-            if (! empty($agreed[$employee->id]) && $agreed[$employee->id] > 0) {
-                $targets[$employee->id] = round((float) $agreed[$employee->id], 2);
-                continue;
-            }
-
-            $attendance = $smartPayroll->seedCalendarAttendance($period, $employee);
-            $calc = $engine->calculateEmployee(
-                $period,
-                $attendance->fresh(['employee.party', 'employee.employmentOrders'])
-            );
-
-            if ($calc->status === 'failed') {
-                $existingNet = \App\Models\PayrollCalculation::query()
-                    ->where('payroll_period_id', $period->id)
-                    ->where('employee_id', $employee->id)
-                    ->value('net_payable');
-                if ($existingNet !== null && (float) $existingNet > 0) {
-                    // کارکرد تقویمی ذخیره شده؛ مبلغ قبلی به‌عنوان هدف نگه داشته می‌شود.
-                    $targets[$employee->id] = round((float) $existingNet, 2);
-                    $this->warn("پیش‌محاسبه ناموفق برای {$employee->full_name} — ادامه با خالص قبلی و کارکرد تقویمی.");
-                    continue;
-                }
-                $this->warn("ناموفق پیش‌محاسبه: {$employee->full_name} — {$calc->failure_reason}");
-                continue;
-            }
-
-            $targets[$employee->id] = round((float) $calc->net_payable, 2);
-        }
-
-        $this->table(
-            ['employee_id', 'name', 'target_net'],
-            collect($targets)->map(function ($net, $id) use ($employees) {
-                $emp = $employees->firstWhere('id', $id);
-
-                return [$id, $emp?->full_name ?? '#'.$id, formatMoney((float) $net)];
-            })->values()->all()
-        );
-
         if ($dryRun) {
+            $employees = $employeeIds === []
+                ? $smartPayroll->listActiveEmployees()
+                : Employee::query()->whereIn('id', $employeeIds)->orderBy('id')->get();
+            $this->table(
+                ['employee_id', 'name'],
+                $employees->map(fn (Employee $e) => [$e->id, $e->full_name])->all()
+            );
             $this->info('dry-run — ذخیره‌ای انجام نشد.');
 
             return self::SUCCESS;
         }
 
-        if ($targets === []) {
-            $this->warn('هیچ هدف خالصی برای اجرا باقی نماند.');
-
-            return self::SUCCESS;
+        if ($agreed === []) {
+            $results = $smartPayroll->recalculateFromCalendar($year, $month, $employeeIds, $forcePaid);
+        } else {
+            // اگر فقط بعضی‌ها net دارند، بقیه را اول از حکم حساب کن و بعد topup بزن
+            $base = $smartPayroll->recalculateFromCalendar($year, $month, $employeeIds, $forcePaid);
+            $targets = [];
+            foreach ($base as $row) {
+                $id = (int) $row['employee_id'];
+                $targets[$id] = $agreed[$id] ?? (float) $row['net_payable'];
+            }
+            foreach ($agreed as $id => $net) {
+                $targets[(int) $id] = (float) $net;
+            }
+            $results = $smartPayroll->run($year, $month, $targets, true, null);
         }
 
-        $results = $smartPayroll->run($year, $month, $targets, true, null);
         foreach ($results as $row) {
             $this->line(sprintf(
                 '#%d status=%s net=%s ins=%s topup=%s %s',
@@ -133,7 +82,7 @@ class RunSmartPayrollMonth extends Command
                 $row['status'],
                 formatMoney((float) $row['net_payable']),
                 formatMoney((float) $row['insurance_employee']),
-                formatMoney((float) $row['topup']),
+                formatMoney((float) ($row['topup'] ?? 0)),
                 $row['failure_reason'] ?? ''
             ));
         }

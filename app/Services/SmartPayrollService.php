@@ -49,6 +49,113 @@ class SmartPayrollService
     }
 
     /**
+     * Recalculate from decree + calendar attendance (no agreed-net topup).
+     *
+     * @param  list<int>  $employeeIds  empty = active payroll staff
+     * @return Collection<int, array{employee_id:int,calculation_id:int,net_payable:float,insurance_employee:float,topup:float,status:string,failure_reason?:string}>
+     */
+    public function recalculateFromCalendar(
+        int $year,
+        int $month,
+        array $employeeIds = [],
+        bool $forcePaid = false,
+        ?int $userId = null,
+    ): Collection {
+        $period = $this->periods->createOrGetPeriod($year, $month, $userId);
+        if (in_array($period->status, ['closed'], true)) {
+            throw ValidationException::withMessages([
+                'period' => 'دوره بسته‌شده قابل محاسبه هوشمند نیست.',
+            ]);
+        }
+
+        $employees = $employeeIds === []
+            ? $this->listActiveEmployees()
+            : Employee::query()
+                ->with(['party', 'employmentOrders' => fn ($q) => $q->where('status', 'approved')->orderByDesc('id')])
+                ->whereIn('id', $employeeIds)
+                ->orderBy('id')
+                ->get();
+
+        $results = collect();
+
+        DB::transaction(function () use ($period, $employees, $forcePaid, &$results): void {
+            foreach ($employees as $employee) {
+                /** @var Employee $employee */
+                $attendance = $this->seedCalendarAttendance($period, $employee);
+
+                $existing = PayrollCalculation::query()
+                    ->where('payroll_period_id', $period->id)
+                    ->where('employee_id', $employee->id)
+                    ->first();
+
+                if ($existing && $existing->payments()->exists() && ! $forcePaid) {
+                    $insuranceDays = (int) data_get(
+                        $attendance->meta,
+                        'insurance_days',
+                        max(0, min(31, (int) $attendance->calendar_days))
+                    );
+                    InsuranceRecord::query()
+                        ->where('payroll_calculation_id', $existing->id)
+                        ->update(['insurance_days' => $insuranceDays]);
+
+                    $results->push([
+                        'employee_id' => $employee->id,
+                        'calculation_id' => $existing->id,
+                        'net_payable' => round((float) $existing->net_payable, 2),
+                        'insurance_employee' => round((float) $existing->insurance_employee, 2),
+                        'topup' => 0.0,
+                        'status' => 'skipped_paid',
+                        'failure_reason' => 'پرداخت ثبت شده — فقط روز بیمه/کارکرد تقویمی همگام شد.',
+                    ]);
+                    continue;
+                }
+
+                $calculation = $this->payrollEngine->calculateEmployee(
+                    $period,
+                    $attendance->fresh(['employee.party', 'employee.employmentOrders'])
+                );
+
+                // Remove prior smart topup lines if any remain after engine rewrite.
+                $calculation->lines()->where('code', self::TOPUP_CODE)->delete();
+
+                if ($calculation->status === 'failed') {
+                    $results->push([
+                        'employee_id' => $employee->id,
+                        'calculation_id' => $calculation->id,
+                        'net_payable' => 0.0,
+                        'insurance_employee' => 0.0,
+                        'topup' => 0.0,
+                        'status' => 'failed',
+                        'failure_reason' => (string) $calculation->failure_reason,
+                    ]);
+                    continue;
+                }
+
+                $this->payrollEngine->repostAccountingForCalculation($calculation->fresh());
+                $this->refreshAccountingEntryAmounts($calculation->fresh());
+
+                $results->push([
+                    'employee_id' => $employee->id,
+                    'calculation_id' => $calculation->id,
+                    'net_payable' => round((float) $calculation->net_payable, 2),
+                    'insurance_employee' => round((float) $calculation->insurance_employee, 2),
+                    'topup' => 0.0,
+                    'status' => (string) $calculation->status,
+                ]);
+            }
+
+            if ($period->status === 'draft') {
+                $period->update([
+                    'status' => 'calculated',
+                    'calculated_at' => now(),
+                ]);
+            }
+        });
+
+        return $results;
+    }
+
+    /**
      * @param  array<int, float|int|string>  $employeeTargetNets  employee_id => target net (IRR)
      * @return Collection<int, array{employee_id:int,calculation_id:int,net_payable:float,insurance_employee:float,topup:float,status:string}>
      */
@@ -591,6 +698,7 @@ class SmartPayrollService
 
         return $orders
             ->where('status', 'approved')
+            ->reject(fn (EmploymentOrder $order) => $order->order_type === 'termination')
             ->filter(function (EmploymentOrder $order) use ($period): bool {
                 if (! $order->effective_date) {
                     return true;
@@ -599,6 +707,7 @@ class SmartPayrollService
                 return $order->effective_date->lte($period->ends_at)
                     && (! $order->end_date || $order->end_date->gte($period->starts_at));
             })
+            ->sortByDesc('effective_date')
             ->sortByDesc('id')
             ->first();
     }
