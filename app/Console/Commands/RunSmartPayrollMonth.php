@@ -87,6 +87,16 @@ class RunSmartPayrollMonth extends Command
             );
 
             if ($calc->status === 'failed') {
+                $existingNet = \App\Models\PayrollCalculation::query()
+                    ->where('payroll_period_id', $period->id)
+                    ->where('employee_id', $employee->id)
+                    ->value('net_payable');
+                if ($existingNet !== null && (float) $existingNet > 0) {
+                    // کارکرد تقویمی ذخیره شده؛ مبلغ قبلی به‌عنوان هدف نگه داشته می‌شود.
+                    $targets[$employee->id] = round((float) $existingNet, 2);
+                    $this->warn("پیش‌محاسبه ناموفق برای {$employee->full_name} — ادامه با خالص قبلی و کارکرد تقویمی.");
+                    continue;
+                }
                 $this->warn("ناموفق پیش‌محاسبه: {$employee->full_name} — {$calc->failure_reason}");
                 continue;
             }
