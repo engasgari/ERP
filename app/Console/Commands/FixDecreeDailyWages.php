@@ -94,10 +94,10 @@ class FixDecreeDailyWages extends Command
                 }
 
                 if (! $dryRun && $employee) {
+                    // ستون salary در برخی دیتابیس‌ها ظرفیت کم دارد؛ فقط base/hourly به‌روز می‌شود.
                     $employee->update([
                         'base_salary' => $monthly,
                         'hourly_rate' => $hourly,
-                        'salary' => $monthly,
                     ]);
                 }
             }
