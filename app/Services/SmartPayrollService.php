@@ -101,13 +101,25 @@ class SmartPayrollService
                     }
                 }
 
-                $calculation = $this->payrollEngine->calculateEmployee($period, $attendance->fresh(['employee.party', 'employee.employmentOrders']));
+                $existing = PayrollCalculation::query()
+                    ->where('payroll_period_id', $period->id)
+                    ->where('employee_id', $employee->id)
+                    ->first();
 
-                if ($calculation->payments()->exists()) {
-                    throw ValidationException::withMessages([
-                        'payments' => 'برای «' . ($employee->full_name ?? $employee->id) . '» پرداخت ثبت شده و محاسبه هوشمند مجاز نیست.',
+                if ($existing && $existing->payments()->exists()) {
+                    $results->push([
+                        'employee_id' => $employeeId,
+                        'calculation_id' => $existing->id,
+                        'net_payable' => round((float) $existing->net_payable, 2),
+                        'insurance_employee' => round((float) $existing->insurance_employee, 2),
+                        'topup' => 0.0,
+                        'status' => 'skipped_paid',
+                        'failure_reason' => 'پرداخت ثبت شده — محاسبه هوشمند برای این نفر رد شد.',
                     ]);
+                    continue;
                 }
+
+                $calculation = $this->payrollEngine->calculateEmployee($period, $attendance->fresh(['employee.party', 'employee.employmentOrders']));
 
                 if ($calculation->status === 'failed') {
                     $results->push([
@@ -122,7 +134,6 @@ class SmartPayrollService
                     continue;
                 }
 
-                // اگر خالص هدف کمتر/مساوی نباشد و فقط تقویم خواسته شده، همان خالص محاسبه‌شده حفظ می‌شود.
                 $effectiveTarget = $targetNet > 0 ? $targetNet : round((float) $calculation->net_payable, 2);
 
                 $adjusted = $this->applyAgreedNetPayable($calculation->fresh([
