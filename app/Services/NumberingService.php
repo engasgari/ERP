@@ -455,6 +455,9 @@ class NumberingService
         return match ($key) {
             'accounting_document' => $this->sequencesFromTable('accounting_documents', $prefix, $fiscalYearId, true),
             'treasury_transaction' => $this->sequencesFromTable('treasury_transactions', $prefix, $fiscalYearId, true),
+            'receipt_voucher' => $this->sequencesFromTable('receipt_vouchers', $prefix, $fiscalYearId, true),
+            'payment_voucher' => $this->sequencesFromTable('payment_vouchers', $prefix, $fiscalYearId, true),
+            'insurance_payment' => $this->sequencesFromTable('insurance_payments', $prefix, $fiscalYearId, false),
             'sale_proforma' => $this->sequencesFromInvoices($prefix, $fiscalYearId, 'sale', 'proforma'),
             'sale_invoice' => $this->sequencesFromInvoices($prefix, $fiscalYearId, 'sale', 'invoice'),
             'sale_return' => $this->sequencesFromInvoices($prefix, $fiscalYearId, 'sale', 'return'),
@@ -477,6 +480,9 @@ class NumberingService
             'item' => $this->sequencesFromTable('items', $prefix, null, false, 'code'),
             'project' => $this->sequencesFromTable('projects', $prefix, null, false, 'project_number'),
             'production_order' => $this->sequencesFromTable('production_orders', $prefix, null, false),
+            // Include soft-deleted rows: unique indexes still block reused numbers.
+            'crm_lead' => $this->sequencesFromTable('crm_leads', $prefix, null, false),
+            'crm_opportunity' => $this->sequencesFromTable('crm_opportunities', $prefix, null, false),
             default => [],
         };
     }
@@ -554,6 +560,8 @@ class NumberingService
         $dateColumn = match ($table) {
             'accounting_documents' => 'document_date',
             'treasury_transactions' => 'transaction_date',
+            'receipt_vouchers', 'payment_vouchers' => 'voucher_date',
+            'insurance_payments' => 'payment_date',
             default => null,
         };
 

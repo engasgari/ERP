@@ -33,26 +33,30 @@ class CrmOpportunityService
             $probability = (float) ($stage?->probability ?? 0);
         }
 
-        $opportunity = Opportunity::create([
-            'number' => $this->numbering->next('crm_opportunity', 'OPP-'),
-            'title' => $data['title'],
-            'party_id' => $data['party_id'],
-            'contact_id' => $data['contact_id'] ?? null,
-            'lead_id' => $data['lead_id'] ?? null,
-            'pipeline_id' => $data['pipeline_id'],
-            'stage_id' => $data['stage_id'],
-            'assigned_user_id' => $data['assigned_user_id'],
-            'amount' => $amount,
-            'probability' => $probability,
-            'expected_amount' => $this->expectedAmount($amount, $probability),
-            'expected_close_date' => $data['expected_close_date'] ?? null,
-            'source_id' => $data['source_id'] ?? null,
-            'status' => 'open',
-            'description' => $data['description'] ?? null,
-            'created_by' => $actor->id,
-        ]);
+        $opportunity = DB::transaction(function () use ($data, $actor, $amount, $probability) {
+            $opportunity = Opportunity::create([
+                'number' => $this->numbering->next('crm_opportunity', 'OPP-'),
+                'title' => $data['title'],
+                'party_id' => $data['party_id'],
+                'contact_id' => $data['contact_id'] ?? null,
+                'lead_id' => $data['lead_id'] ?? null,
+                'pipeline_id' => $data['pipeline_id'],
+                'stage_id' => $data['stage_id'],
+                'assigned_user_id' => $data['assigned_user_id'],
+                'amount' => $amount,
+                'probability' => $probability,
+                'expected_amount' => $this->expectedAmount($amount, $probability),
+                'expected_close_date' => $data['expected_close_date'] ?? null,
+                'source_id' => $data['source_id'] ?? null,
+                'status' => 'open',
+                'description' => $data['description'] ?? null,
+                'created_by' => $actor->id,
+            ]);
 
-        $this->audit->log($opportunity, 'created', null, $opportunity->only(['title', 'stage_id', 'amount']), $opportunity->party_id);
+            $this->audit->log($opportunity, 'created', null, $opportunity->only(['title', 'stage_id', 'amount']), $opportunity->party_id);
+
+            return $opportunity;
+        });
 
         $stage = PipelineStage::query()->find($opportunity->stage_id);
         if ($stage) {
